@@ -71,7 +71,8 @@ void reservations() {
 		auto one = wide.try_reserve(V{{1, 0}}, wide.hard());
 		bool overflowed = false;
 		try { wide.recount(V{{top, 0}}); } catch (const std::overflow_error &) { overflowed = true; }
-		check(one.has_value() && overflowed && wide.used() == V{} && wide.peak() == (V{{1, 0}}));
+		check(one.has_value() && overflowed && wide.used() == (V{{top, 0}}) && wide.peak() == (V{{1, 0}}));
+		check(!wide.try_reserve(V{{0, 1}}, wide.hard()));
 		wide.cancel(*one);
 	}
 	ReservationBook<2> over(hard, V{{201, 21}});

@@ -21,7 +21,8 @@ Upgrading a pin from before 2026-10-30: [the consumer upgrade note](https://gith
 - `ByteCharge::absorb` takes over another charge of the same account, refunded together; another account's charge
   is refused with `std::invalid_argument`.
 - `ReservationBook::recount(census)` replaces committed use with a complete census and raises the peak with the live
-  reservations, for owners whose census, not a settlement delta, is the truth.
+  reservations, for owners whose census, not a settlement delta, is the truth. A census whose sum with the
+  reservations overflows still replaces committed use, then raises `std::overflow_error` with the peak unchanged.
 
 ## 2026-11-01
 

@@ -130,10 +130,11 @@ template <std::size_t N> class ReservationBook {
 		reservation.book_ = nullptr;
 	}
 	void reclaim(Vector proved_credit) { used_ = used_.subtracted(proved_credit); }
-	// Replaces used with a complete census of what exists, over-quota debt included.
+	// Replaces used with a complete census of what exists, over-quota debt included. A census whose sum
+	// with the reservations overflows still replaces used, leaves the peak, and refuses later admission.
 	void recount(Vector census) {
-		observe(census.added(reserved_));
 		used_ = census;
+		observe(used_.added(reserved_));
 	}
 	Vector used() const noexcept { return used_; }
 	Vector reserved() const noexcept { return reserved_; }
