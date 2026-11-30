@@ -1,0 +1,38 @@
+--- a/include/allocators/storage.h
++++ b/include/allocators/storage.h
+@@ -40,7 +40,7 @@
+ 	explicit PagedStorage(ByteAccount &ledger, std::size_t page_bytes = 65536,
+ 						  Allocate allocate = std::malloc, Release release = std::free,
+ 						  std::size_t capacity_limit = std::numeric_limits<std::size_t>::max())
+-		: ledger_(ledger.share()), page_bytes_(page_bytes), allocate_(allocate), release_(release),
++		: ledger_(&ledger), page_bytes_(page_bytes), allocate_(allocate), release_(release),
+ 		  limit_(capacity_limit) {
+ 		if (!page_bytes || !allocate || !release)
+ 			throw std::invalid_argument("invalid paged storage configuration");
+@@ -48,7 +48,7 @@
+ 	PagedStorage(const PagedStorage &) = delete;
+ 	PagedStorage &operator=(const PagedStorage &) = delete;
+ 	PagedStorage(PagedStorage &&other) noexcept
+-		: ledger_(other.ledger_.share()), page_bytes_(other.page_bytes_), allocate_(other.allocate_),
++		: ledger_(other.ledger_), page_bytes_(other.page_bytes_), allocate_(other.allocate_),
+ 		  release_(other.release_), first_(std::exchange(other.first_, nullptr)),
+ 		  disposing_(other.disposing_), limit_(other.limit_), used_(std::exchange(other.used_, 0)),
+ 		  peak_(other.peak_) {}
+@@ -82,7 +82,7 @@
+ 			throw std::length_error("paged storage page overflow");
+ 		if (sizeof(Page) + capacity > limit_ - used_)
+ 			throw ResourcePressure("paged storage pressure");
+-		auto ticket = ledger_.admit(sizeof(Page) + capacity);
++		auto ticket = ledger_->admit(sizeof(Page) + capacity);
+ 		void *memory = allocate_(ticket.bytes());
+ 		if (!memory)
+ 			throw std::bad_alloc(); // ticket rolls admission back
+@@ -119,7 +119,7 @@
+ 		std::size_t capacity, used;
+ 	};
+ 	static std::byte *data(Page *page) noexcept { return reinterpret_cast<std::byte *>(page + 1); }
+-	ByteAccount ledger_;
++	ByteAccount *ledger_;
+ 	std::size_t page_bytes_;
+ 	Allocate allocate_;
+ 	Release release_;

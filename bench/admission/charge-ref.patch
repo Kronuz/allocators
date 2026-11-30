@@ -1,0 +1,35 @@
+--- a/include/allocators/resources.h
++++ b/include/allocators/resources.h
+@@ -195,24 +195,24 @@
+ 		if (!other.state_) return;
+ 		if (state_ && state_ != other.state_)
+ 			throw std::invalid_argument("byte charges of different accounts");
+-		if (!state_) state_ = std::move(other.state_);
+-		else other.state_.reset();
++		if (!state_) state_ = other.state_;
++		other.state_ = nullptr;
+ 		bytes_ += std::exchange(other.bytes_, 0);
+ 	}
+ 	void reset() noexcept {
+-		for (auto state = state_.get(); state; state = state->parent.get())
++		for (auto state = state_; state; state = state->parent.get())
+ 			state->used.fetch_sub(bytes_, std::memory_order_relaxed);
+-		state_.reset();
++		state_ = nullptr;
+ 		bytes_ = 0;
+ 	}
+   private:
+-	ByteCharge(std::shared_ptr<detail::ByteAccountState> state, std::size_t bytes) noexcept
+-		: state_(std::move(state)), bytes_(bytes) {}
++	ByteCharge(const std::shared_ptr<detail::ByteAccountState> &state, std::size_t bytes) noexcept
++		: state_(state.get()), bytes_(bytes) {}
+ 	void swap(ByteCharge &other) noexcept {
+-		state_.swap(other.state_);
++		std::swap(state_, other.state_);
+ 		std::swap(bytes_, other.bytes_);
+ 	}
+-	std::shared_ptr<detail::ByteAccountState> state_;
++	detail::ByteAccountState *state_ = nullptr;
+ 	std::size_t bytes_ = 0;
+ 	friend class ByteAccount;
+ };
