@@ -1,0 +1,18 @@
+--- a/include/allocators/resources.h
++++ b/include/allocators/resources.h
+@@ -228,6 +228,7 @@
+ 	}
+ 	void reset() noexcept {
+ 		if (bytes_) detail::ByteAccountState::refund(state_, bytes_);
++		else if (state_) detail::ByteAccountState::drop(state_);
+ 		state_ = nullptr;
+ 		bytes_ = 0;
+ 	}
+@@ -285,6 +286,7 @@
+ 				!state->peak.compare_exchange_weak(peak, observations[i], std::memory_order_relaxed)) {}
+ 			state = state->parent;
+ 		}
++		if (!bytes) state_->hold();
+ 		return ByteCharge(state_, bytes);
+ 	}
+ 	std::size_t used() const noexcept { return state_->used.load(std::memory_order_relaxed); }

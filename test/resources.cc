@@ -7,6 +7,25 @@
 #include <vector>
 #include <optional>
 #include <array>
+#include <cstdlib>
+#include <memory>
+#include <new>
+
+// Live heap blocks: the orphan checks count the account states the library frees.
+std::atomic<long> live_blocks{0};
+void *operator new(std::size_t bytes) {
+	if (auto memory = std::malloc(bytes ? bytes : 1)) {
+		live_blocks.fetch_add(1, std::memory_order_relaxed);
+		return memory;
+	}
+	throw std::bad_alloc();
+}
+void operator delete(void *memory) noexcept {
+	if (!memory) return;
+	live_blocks.fetch_sub(1, std::memory_order_relaxed);
+	std::free(memory);
+}
+void operator delete(void *memory, std::size_t) noexcept { operator delete(memory); }
 
 using namespace allocators;
 namespace {
@@ -202,8 +221,72 @@ void ownership() {
 	pmr.reset();
 	check(account->used() == previous);
 }
+// An account's state lives while a handle or a charged byte refers to it (docs/perf/resource-admission-cost.md).
+// The last handle and the last refund race at every level of a depth-8 chain; every state is freed once.
+void orphans() {
+	using Chain = std::vector<std::shared_ptr<ByteAccount>>;
+	const auto chain = [] {
+		Chain accounts{std::make_shared<ByteAccount>(std::size_t(1) << 30)};
+		while (accounts.size() < ByteAccount::maximum_depth)
+			accounts.push_back(std::make_shared<ByteAccount>(accounts.back(), std::size_t(1) << 30));
+		return accounts;
+	};
+	const auto base = live_blocks.load();
+	for (std::size_t level = 1; level <= ByteAccount::maximum_depth; ++level) {
+		// A charge keeps its state and every ancestor's; the deeper states go with their handles.
+		auto accounts = chain();
+		auto charge = accounts[level - 1]->admit(8);
+		Chain().swap(accounts);
+		check(live_blocks.load() - base == long(level));
+		charge.reset();
+		check(live_blocks.load() == base);
+	}
+	{
+		// A zero-byte charge names its state without keeping it.
+		ByteCharge empty;
+		{ ByteAccount local(16); empty = local.admit(0); }
+		check(live_blocks.load() == base && empty.bytes() == 0);
+		empty.reset();
+	}
+	constexpr unsigned threads = 4, charges = 16;
+	for (std::size_t level = 1; level <= ByteAccount::maximum_depth; ++level) {
+		for (unsigned round = 0; round < 64; ++round) {
+			{
+			auto accounts = chain();
+			auto leaf = accounts[level - 1];
+			std::vector<std::vector<ByteCharge>> held(threads);
+			std::vector<std::unique_ptr<ByteAccount>> handles;
+			for (auto &mine : held) {
+				for (unsigned i = 0; i < charges; ++i) mine.push_back(leaf->admit(1 + i));
+				handles.emplace_back(new ByteAccount(leaf->share()));
+			}
+			std::atomic<unsigned> ready{0};
+			std::atomic<bool> go{false};
+			std::vector<std::thread> workers;
+			for (unsigned t = 0; t < threads; ++t) workers.emplace_back([&, t] {
+				auto &mine = held[t];
+				auto handle = std::move(handles[t]);
+				++ready;
+				while (!go.load(std::memory_order_acquire)) {}
+				for (unsigned i = 0; i + 1 < charges; i += 2) {
+					mine[i].absorb(std::move(mine[i + 1]));
+					if (handle && i % 4 == 0) mine[i].absorb(handle->admit(1));
+					if (i == charges / 2) handle.reset();
+					mine[i].reset();
+				}
+			});
+			while (ready.load() != threads) {}
+			go.store(true, std::memory_order_release);
+			accounts.clear();
+			leaf.reset();
+			for (auto &worker : workers) worker.join();
+			}
+			check(live_blocks.load() == base);
+		}
+	}
+}
 }
 int main() {
-	reservations(); hierarchy(); concurrency(); ownership();
+	reservations(); hierarchy(); concurrency(); ownership(); orphans();
 	std::cout << "resource hierarchy, concurrent rollback and ownership checks passed\n";
 }

@@ -1,0 +1,11 @@
+--- a/include/allocators/resources.h
++++ b/include/allocators/resources.h
+@@ -185,7 +185,7 @@
+ 	void hold() noexcept { handles.fetch_add(1, std::memory_order_relaxed); }
+ 	static void drop(ByteAccountState *state) noexcept {
+ 		while (state && state->handles.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+-			   state->used.fetch_or(orphan, std::memory_order_acq_rel) == 0)
++			   (state->used.fetch_or(orphan, std::memory_order_acq_rel), true))
+ 			state = destroy(state);
+ 	}
+ 	// Refunds `bytes` at every level, the leaf last: its bytes keep the chain alive until then.

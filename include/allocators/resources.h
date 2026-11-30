@@ -168,13 +168,41 @@ class ResourcePressure : public std::length_error {
 	explicit ResourcePressure(const char *message) : std::length_error(message) {}
 };
 namespace detail {
+// One account's counters. Handles (accounts, shares, paged storage, child states) count references;
+// charged bytes keep the state alive by themselves: `orphan` in `used` marks that no handle is left,
+// and the transition that leaves `used == orphan` frees it (docs/perf/resource-admission-cost.md).
 struct ByteAccountState {
-	const std::size_t limit;
-	const std::shared_ptr<ByteAccountState> parent;
+	static constexpr std::size_t orphan = ~(std::numeric_limits<std::size_t>::max() >> 1);
+	const std::size_t limit, ceiling;
+	ByteAccountState *const parent;
 	const std::size_t depth;
-	std::atomic<std::size_t> used{0}, peak{0};
-	ByteAccountState(std::size_t capacity, std::shared_ptr<ByteAccountState> ancestor = {})
-		: limit(capacity), parent(std::move(ancestor)), depth(parent ? parent->depth + 1 : 1) {}
+	std::atomic<std::size_t> handles{1}, used{0}, peak{0};
+	ByteAccountState(std::size_t capacity, ByteAccountState *ancestor = nullptr) noexcept
+		: limit(capacity), ceiling(std::min(capacity, orphan - 1)), parent(ancestor),
+		  depth(parent ? parent->depth + 1 : 1) {
+		if (parent) parent->hold();
+	}
+	void hold() noexcept { handles.fetch_add(1, std::memory_order_relaxed); }
+	static void drop(ByteAccountState *state) noexcept {
+		while (state && state->handles.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+			   state->used.fetch_or(orphan, std::memory_order_acq_rel) == 0)
+			state = destroy(state);
+	}
+	// Refunds `bytes` at every level, the leaf last: its bytes keep the chain alive until then.
+	static void refund(ByteAccountState *leaf, std::size_t bytes) noexcept {
+		for (auto state = leaf->parent; state; state = state->parent)
+			state->used.fetch_sub(bytes, std::memory_order_relaxed);
+		if (leaf->used.fetch_sub(bytes, std::memory_order_release) == (orphan | bytes)) {
+			std::atomic_thread_fence(std::memory_order_acquire);
+			drop(destroy(leaf));
+		}
+	}
+  private:
+	static ByteAccountState *destroy(ByteAccountState *state) noexcept {
+		auto parent = state->parent;
+		delete state;
+		return parent;
+	}
 };
 } // namespace detail
 class ByteAccount;
@@ -195,24 +223,22 @@ class ByteCharge {
 		if (!other.state_) return;
 		if (state_ && state_ != other.state_)
 			throw std::invalid_argument("byte charges of different accounts");
-		if (!state_) state_ = std::move(other.state_);
-		else other.state_.reset();
+		state_ = std::exchange(other.state_, nullptr);
 		bytes_ += std::exchange(other.bytes_, 0);
 	}
 	void reset() noexcept {
-		for (auto state = state_.get(); state; state = state->parent.get())
-			state->used.fetch_sub(bytes_, std::memory_order_relaxed);
-		state_.reset();
+		if (bytes_) detail::ByteAccountState::refund(state_, bytes_);
+		state_ = nullptr;
 		bytes_ = 0;
 	}
   private:
-	ByteCharge(std::shared_ptr<detail::ByteAccountState> state, std::size_t bytes) noexcept
-		: state_(std::move(state)), bytes_(bytes) {}
+	ByteCharge(detail::ByteAccountState *state, std::size_t bytes) noexcept : state_(state), bytes_(bytes) {}
 	void swap(ByteCharge &other) noexcept {
-		state_.swap(other.state_);
+		std::swap(state_, other.state_);
 		std::swap(bytes_, other.bytes_);
 	}
-	std::shared_ptr<detail::ByteAccountState> state_;
+	// Charged bytes keep the state alive; a zero-byte charge only names it.
+	detail::ByteAccountState *state_ = nullptr;
 	std::size_t bytes_ = 0;
 	friend class ByteAccount;
 };
@@ -220,27 +246,30 @@ class ByteAccount {
   public:
 	using Ticket = ByteCharge;
 	static constexpr std::size_t maximum_depth = 8;
-	explicit ByteAccount(std::size_t limit)
-		: state_(std::make_shared<detail::ByteAccountState>(limit)) {}
+	explicit ByteAccount(std::size_t limit) : state_(new detail::ByteAccountState(limit)) {}
 	ByteAccount(std::shared_ptr<ByteAccount> parent, std::size_t limit) {
 		if (!parent || limit > parent->limit() || parent->state_->depth == maximum_depth)
 			throw std::invalid_argument("invalid byte account hierarchy");
-		state_ = std::make_shared<detail::ByteAccountState>(limit, parent->state_);
+		state_ = new detail::ByteAccountState(limit, parent->state_);
 	}
 	ByteAccount(const ByteAccount &) = delete;
 	ByteAccount &operator=(const ByteAccount &) = delete;
-	ByteAccount share() const noexcept { return ByteAccount(state_); }
+	~ByteAccount() { detail::ByteAccountState::drop(state_); }
+	ByteAccount share() const noexcept {
+		state_->hold();
+		return ByteAccount(state_);
+	}
 	ByteCharge admit(std::size_t bytes) {
 		std::array<std::size_t, maximum_depth> observations;
 		std::size_t count = 0;
-		for (auto state = state_.get(); state; state = state->parent.get()) {
+		for (auto state = state_; state; state = state->parent) {
 			auto used = state->used.load(std::memory_order_relaxed);
 			for (;;) {
-				if (bytes > state->limit - used) {
-					auto rollback = state_.get();
+				if (bytes > state->ceiling - used) {
+					auto rollback = state_;
 					for (std::size_t i = 0; i < count; ++i) {
 						rollback->used.fetch_sub(bytes, std::memory_order_relaxed);
-						rollback = rollback->parent.get();
+						rollback = rollback->parent;
 					}
 					throw ResourcePressure("byte account pressure");
 				}
@@ -249,20 +278,22 @@ class ByteAccount {
 			}
 			observations[count++] = used + bytes;
 		}
-		auto state = state_.get();
+		auto state = state_;
 		for (std::size_t i = 0; i < count; ++i) {
 			auto peak = state->peak.load(std::memory_order_relaxed);
 			while (peak < observations[i] &&
 				!state->peak.compare_exchange_weak(peak, observations[i], std::memory_order_relaxed)) {}
-			state = state->parent.get();
+			state = state->parent;
 		}
 		return ByteCharge(state_, bytes);
 	}
 	std::size_t used() const noexcept { return state_->used.load(std::memory_order_relaxed); }
 	std::size_t peak() const noexcept { return state_->peak.load(std::memory_order_relaxed); }
+	// The limit given; admission stops at 2^63 - 1 bytes whatever the limit (the top bit of `used` marks
+	// an account without handles).
 	std::size_t limit() const noexcept { return state_->limit; }
   private:
-	explicit ByteAccount(std::shared_ptr<detail::ByteAccountState> state) noexcept : state_(std::move(state)) {}
-	std::shared_ptr<detail::ByteAccountState> state_;
+	explicit ByteAccount(detail::ByteAccountState *state) noexcept : state_(state) {}
+	detail::ByteAccountState *state_ = nullptr;
 };
 } // namespace allocators

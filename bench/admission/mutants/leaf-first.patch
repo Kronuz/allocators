@@ -1,0 +1,19 @@
+--- a/include/allocators/resources.h
++++ b/include/allocators/resources.h
+@@ -190,12 +190,13 @@
+ 	}
+ 	// Refunds `bytes` at every level, the leaf last: its bytes keep the chain alive until then.
+ 	static void refund(ByteAccountState *leaf, std::size_t bytes) noexcept {
+-		for (auto state = leaf->parent; state; state = state->parent)
+-			state->used.fetch_sub(bytes, std::memory_order_relaxed);
+-		if (leaf->used.fetch_sub(bytes, std::memory_order_release) == (orphan | bytes)) {
++		const bool last = leaf->used.fetch_sub(bytes, std::memory_order_release) == (orphan | bytes);
++		if (last) {
+ 			std::atomic_thread_fence(std::memory_order_acquire);
+ 			drop(destroy(leaf));
+ 		}
++		for (auto state = leaf->parent; state; state = state->parent)
++			state->used.fetch_sub(bytes, std::memory_order_relaxed);
+ 	}
+   private:
+ 	static ByteAccountState *destroy(ByteAccountState *state) noexcept {
