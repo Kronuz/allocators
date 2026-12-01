@@ -25,7 +25,37 @@ account without sharing it). The variants drop the lifetime guarantee; they only
 `account_parts.cc` splits an account's construction. `bench/admission/counts.sh` counts how often
 Detent's workloads run each operation.
 
-Results: pending jobs 261130-140909-b7c200 (attribution) and 261130-140913-d63ffa (counts).
+Interim attribution, job 261130-140909-b7c200 (exclusive, allocators:f09112d): the host was
+thermally throttled (`pmset -g therm` CPU_Speed_Limit 60) and its A/A spread is 18-71%, so these
+numbers only rank causes; an exclusive rerun at full speed replaces them.
+
+| Row | Detent copy | 51da477 | charge-ref saves | arena-ref saves |
+|---|---:|---:|---:|---:|
+| account construction | 1.14 ns | 58.98 ns | none | none |
+| root admission | 15.21 ns | 24.50 ns | 10.9 ns | none |
+| depth-eight admission | 79.69 ns | 91.41 ns | 11.9 ns | none |
+| single-page arena | 68.21 ns | 85.93 ns | 9.3 ns | 9.8 ns |
+
+Account construction splits (`account_parts.cc`) into the state's heap block: `operator new` of 96
+bytes and its delete 38.9 ns, `new`/`delete` of the state 41.4 ns, `make_shared` 54.0 ns, the whole
+account 48.7 ns. The charge's state reference is the whole admission loss; the arena loses one
+charge reference and one account reference.
+
+Counts per operation, job 261130-140913-d63ffa (light, Detent at the adoption head 940dcffd):
+
+| Workload | Per | Accounts | Shares | Admits | Arenas | Pages |
+|---|---|---:|---:|---:|---:|---:|
+| full publication, 10,000 knobs, 1 namespace | publication | 3 | 10,099 | 43,915 | 10,099 | 10,114 |
+| full publication, 10,000 knobs, 1,000 namespaces | publication | 3 | 18,002 | 117,010 | 18,002 | 18,002 |
+| reader first read, core | first read | 1 | 0 | 5 | 0 | 0 |
+| reader first read, Client | first read | 3 | 1 | 13 | 1 | 1 |
+| warm read, core or pinned | read | 0 | 0 | 0 | 0 | 0 |
+| publisher cycle, 1 namespace | cycle | 0 | 12 | 125 | 12 | 16 |
+
+Every admission is at depth one. The job stopped at the publisher cycle over 1,000 namespaces: the
+adoption head's test writer refuses that store ("local disk admission pressure", its disk ledger,
+reproduced with the job's own build), so `counts.sh` now runs the cycle at 1 and 300 namespaces.
+The authority's durable writes are counted by the rerun.
 
 ## Proposed recovery: bytes keep the state alive
 
@@ -78,3 +108,18 @@ Expected effect, from the counts above: root and depth-eight admission and every
 allocation return to Detent's atomics; a single-page arena keeps one handle reference (two
 atomics) for the guarantee that it outlives its account. Account construction keeps its heap block
 but drops `shared_ptr`'s control-block dispatch.
+
+## Recovery (A2)
+
+Interim A/B, job 261130-143033-4baa7a (exclusive, 15 rounds, throttled as above, A/A 18-45%):
+
+| Row | Detent copy | 51da477 | 95a5143 | Within A/A |
+|---|---:|---:|---:|---|
+| account construction | 1.39 ns | 50.27 ns | 49.00 ns | no: +47.6 ns |
+| root admission | 14.03 ns | 20.69 ns | 15.20 ns | yes |
+| depth-eight admission | 82.48 ns | 89.53 ns | 81.25 ns | yes |
+| single-page arena | 65.47 ns | 83.15 ns | 76.28 ns | yes, at +10.8 ns |
+
+Account construction keeps its heap block, as the lifecycle table states: a first read pays it once
+(core) or three times (Client), a publication three times, a warm read and a publisher cycle never.
+That gap goes to the lead. An exclusive rerun at full speed replaces these numbers.

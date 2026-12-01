@@ -6,8 +6,9 @@
 #   counts.sh OUT    with --ref HEAD=<Detent>@<adoption head>
 # Workloads: the reader's first read (first_read_core --core, first_read_phases --client: one read per
 # process), warm reads (reader_bench, core and pinned), the publisher's cycle with the agent store's
-# admission (publisher_cycles.cc), a full publication (first_read_phases --generate) and the authority's
-# durable writes (detent_authority_durable_bench).
+# admission (publisher_cycles.cc; at 1 and 300 namespaces, since the adoption head's test writer refuses
+# 1,000 with "local disk admission pressure"), a full publication (first_read_phases --generate) and the
+# authority's durable writes (detent_authority_durable_bench).
 set -euo pipefail
 tree=$(cd "$(dirname "$0")/../.." && pwd)
 head=${JOB_REF_HEAD:?--ref HEAD=Detent@adoption head}
@@ -50,7 +51,9 @@ env = dict(os.environ, ALLOCATORS_COUNTS="1")
 
 
 def counts(*command):
-    result = subprocess.run([str(c) for c in command], check=True, capture_output=True, text=True, env=env)
+    result = subprocess.run([str(c) for c in command], capture_output=True, text=True, env=env)
+    if result.returncode:
+        sys.exit(f"{' '.join(map(str, command))}: exit {result.returncode}: {result.stderr.strip()}")
     line = [l for l in result.stderr.splitlines() if l.startswith("COUNTS exit ")][-1]
     return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
 
@@ -83,6 +86,7 @@ for namespaces in (1, 1000):
         small, large = run(1000), run(11000)
         report(f"warm reads (reader_bench {kind}), {namespaces} namespaces", "read",
                {k: large[k] - small[k] for k in large}, 10000)
+for namespaces in (1, 300):
     small = counts(publisher, fresh("pub-a"), namespaces, 1000, 16)
     large = counts(publisher, fresh("pub-b"), namespaces, 1000, 80)
     report(f"publisher cycle, {namespaces} namespaces, 1000 knobs", "cycle (a delta, a collection per 16)",
