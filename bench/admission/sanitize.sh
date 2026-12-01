@@ -10,7 +10,10 @@ out=$(cd "$2" && pwd)
 shift 2
 rm -rf "$out/include"
 cp -R "$tree/include" "$out/"
-for mutant in "$@"; do patch -s -d "$out" -p1 < "$tree/bench/admission/mutants/$mutant"; done
+# A mutant that does not apply exits 0, so its fails-without job reports it unkilled, never killed.
+for mutant in "$@"; do
+	patch -s -d "$out" -p1 < "$tree/bench/admission/mutants/$mutant" || { echo "mutant $mutant does not apply" >&2; exit 0; }
+done
 case $mode in
 address) flags=(-fsanitize=address,undefined -fno-sanitize-recover=all) ;;
 thread) flags=(-fsanitize=thread) ;;

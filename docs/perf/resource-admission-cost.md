@@ -85,7 +85,7 @@ Words of a state: `handles` (count) and `used` (bytes, with `ORPHAN`, its top bi
 | handle destroyed, not the last | `handles -= 1` (acq_rel) | unreachable | 1 (none) |
 | last handle destroyed | `handles` to 0, then `used.fetch_or(ORPHAN)` (acq_rel); if `used` was 0, free the state and release its parent handle; else orphaned | unreachable | 2 (none) |
 | `admit(n)` | each level CAS `used += n` (relaxed), leaf first; pressure rolls back the levels taken; `ORPHAN` is clear at every level (the caller holds the leaf, each state holds its parent) | unreachable: needs a handle | 1 CAS per level (same) |
-| refund `n > 0` (`reset`, destructor) | ancestors `used -= n` (relaxed), then the leaf `used -= n` (release) | same; if the leaf's result is exactly `ORPHAN`, acquire fence, free the state and release its parent handle | 1 per level (same) |
+| refund `n > 0` (`reset`, destructor) | ancestors `used -= n` (relaxed), then the leaf `used -= n` (acq_rel) | same; if the leaf's result is exactly `ORPHAN`, free the state and release its parent handle | 1 per level (same) |
 | refund of a zero-byte charge | nothing | nothing | 0 (1 per level) |
 | charge move, swap, `absorb` | no counter changes: bytes move between charges of one state | same | 0 (0) |
 | `used()`, `peak()`, `limit()` | load through a handle; `ORPHAN` is clear | unreachable: needs a handle | load (same) |

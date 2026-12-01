@@ -192,10 +192,8 @@ struct ByteAccountState {
 	static void refund(ByteAccountState *leaf, std::size_t bytes) noexcept {
 		for (auto state = leaf->parent; state; state = state->parent)
 			state->used.fetch_sub(bytes, std::memory_order_relaxed);
-		if (leaf->used.fetch_sub(bytes, std::memory_order_release) == (orphan | bytes)) {
-			std::atomic_thread_fence(std::memory_order_acquire);
+		if (leaf->used.fetch_sub(bytes, std::memory_order_acq_rel) == (orphan | bytes))
 			drop(destroy(leaf));
-		}
 	}
   private:
 	static ByteAccountState *destroy(ByteAccountState *state) noexcept {

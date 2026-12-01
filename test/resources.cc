@@ -13,7 +13,12 @@
 
 // Live heap blocks: the orphan checks count the account states the library frees.
 std::atomic<long> live_blocks{0};
-#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define RESOURCES_TEST_TSAN 1
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__) || defined(RESOURCES_TEST_TSAN)
 #include <sanitizer/allocator_interface.h>
 // TSan's runtime defines operator new and delete, so its allocation hooks count the blocks.
 [[maybe_unused]] const int counting = __sanitizer_install_malloc_and_free_hooks(
