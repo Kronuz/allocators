@@ -13,6 +13,13 @@
 
 // Live heap blocks: the orphan checks count the account states the library frees.
 std::atomic<long> live_blocks{0};
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+#include <sanitizer/allocator_interface.h>
+// TSan's runtime defines operator new and delete, so its allocation hooks count the blocks.
+[[maybe_unused]] const int counting = __sanitizer_install_malloc_and_free_hooks(
+	[](const volatile void *, std::size_t) { live_blocks.fetch_add(1, std::memory_order_relaxed); },
+	[](const volatile void *) { live_blocks.fetch_sub(1, std::memory_order_relaxed); });
+#else
 void *operator new(std::size_t bytes) {
 	if (auto memory = std::malloc(bytes ? bytes : 1)) {
 		live_blocks.fetch_add(1, std::memory_order_relaxed);
@@ -26,6 +33,7 @@ void operator delete(void *memory) noexcept {
 	std::free(memory);
 }
 void operator delete(void *memory, std::size_t) noexcept { operator delete(memory); }
+#endif
 
 using namespace allocators;
 namespace {
@@ -231,6 +239,13 @@ void orphans() {
 			accounts.push_back(std::make_shared<ByteAccount>(accounts.back(), std::size_t(1) << 30));
 		return accounts;
 	};
+	constexpr unsigned threads = 4, charges = 16;
+	{
+		// Thread creation's own blocks (the C library's per-thread state, cached with the stacks) settle first.
+		std::vector<std::thread> warm;
+		for (unsigned t = 0; t < threads; ++t) warm.emplace_back([] {});
+		for (auto &thread : warm) thread.join();
+	}
 	const auto base = live_blocks.load();
 	for (std::size_t level = 1; level <= ByteAccount::maximum_depth; ++level) {
 		// A charge keeps its state and every ancestor's; the deeper states go with their handles.
@@ -248,7 +263,6 @@ void orphans() {
 		check(live_blocks.load() == base && empty.bytes() == 0);
 		empty.reset();
 	}
-	constexpr unsigned threads = 4, charges = 16;
 	for (std::size_t level = 1; level <= ByteAccount::maximum_depth; ++level) {
 		for (unsigned round = 0; round < 64; ++round) {
 			{
