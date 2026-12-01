@@ -41,7 +41,8 @@ bytes and its delete 38.9 ns, `new`/`delete` of the state 41.4 ns, `make_shared`
 account 48.7 ns. The charge's state reference is the whole admission loss; the arena loses one
 charge reference and one account reference.
 
-Counts per operation, job 261130-140913-d63ffa (light, Detent at the adoption head 940dcffd):
+Counts per operation, jobs 261130-140913-d63ffa and 261130-184606-a18d16 (light, Detent at the
+adoption head 940dcffd):
 
 | Workload | Per | Accounts | Shares | Admits | Arenas | Pages |
 |---|---|---:|---:|---:|---:|---:|
@@ -51,11 +52,12 @@ Counts per operation, job 261130-140913-d63ffa (light, Detent at the adoption he
 | reader first read, Client | first read | 3 | 1 | 13 | 1 | 1 |
 | warm read, core or pinned | read | 0 | 0 | 0 | 0 | 0 |
 | publisher cycle, 1 namespace | cycle | 0 | 12 | 125 | 12 | 16 |
+| publisher cycle, 300 namespaces | cycle | 0 | 12 | 106 | 12 | 14 |
+| authority durable write | knob written | 0 | 0 | 0 | 0 | 0 |
 
-Every admission is at depth one. The job stopped at the publisher cycle over 1,000 namespaces: the
-adoption head's test writer refuses that store ("local disk admission pressure", its disk ledger,
-reproduced with the job's own build), so `counts.sh` now runs the cycle at 1 and 300 namespaces.
-The authority's durable writes are counted by the rerun.
+Every admission is at depth one. d63ffa stopped at the publisher cycle over 1,000 namespaces: the
+adoption head's test writer refuses that store ("local disk admission pressure", its disk ledger),
+so `counts.sh` runs the cycle at 1 and 300 namespaces.
 
 ## Proposed recovery: bytes keep the state alive
 
@@ -111,15 +113,19 @@ but drops `shared_ptr`'s control-block dispatch.
 
 ## Recovery (A2)
 
-Interim A/B, job 261130-143033-4baa7a (exclusive, 15 rounds, throttled as above, A/A 18-45%):
+A/B, job 261130-185448-78cb05 (exclusive after thermal-gate, 15 rounds, allocators:48e2c90; the
+headers are unchanged since). The A/A band is the largest per-round |again/main - 1|, 16-45% here.
 
-| Row | Detent copy | 51da477 | 95a5143 | Within A/A |
+| Row | Detent copy | 51da477 | 48e2c90 | Within A/A |
 |---|---:|---:|---:|---|
-| account construction | 1.39 ns | 50.27 ns | 49.00 ns | no: +47.6 ns |
-| root admission | 14.03 ns | 20.69 ns | 15.20 ns | yes |
-| depth-eight admission | 82.48 ns | 89.53 ns | 81.25 ns | yes |
-| single-page arena | 65.47 ns | 83.15 ns | 76.28 ns | yes, at +10.8 ns |
+| account construction | 1.39 ns | 58.71 ns | 56.11 ns | no: +54.7 ns |
+| root admission | 14.17 ns | 21.67 ns | 15.97 ns | yes |
+| depth-eight admission | 81.40 ns | 93.27 ns | 85.60 ns | yes |
+| single-page arena | 67.54 ns | 94.45 ns | 88.57 ns | no: +21.0 ns |
 
 Account construction keeps its heap block, as the lifecycle table states: a first read pays it once
-(core) or three times (Client), a publication three times, a warm read and a publisher cycle never.
-That gap goes to the lead. An exclusive rerun at full speed replaces these numbers.
+(core) or three times (Client), a publication three times, a warm read, a publisher cycle and a
+durable write never. The lead accepted that gap (Detent D167). The single-page arena keeps one
+handle reference and its own state walk: 12 per publisher cycle, 10,099 to 18,002 per full
+publication, 1 per Client first read. That gap goes to the lead. The throttled interim run
+261130-143033-4baa7a had it at +10.8 ns, inside its wider band.
