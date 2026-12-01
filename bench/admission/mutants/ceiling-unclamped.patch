@@ -1,0 +1,11 @@
+--- a/include/allocators/resources.h
++++ b/include/allocators/resources.h
+@@ -178,7 +178,7 @@
+ 	const std::size_t depth;
+ 	std::atomic<std::size_t> handles{1}, used{0}, peak{0};
+ 	ByteAccountState(std::size_t capacity, ByteAccountState *ancestor = nullptr) noexcept
+-		: limit(capacity), ceiling(std::min(capacity, orphan - 1)), parent(ancestor),
++		: limit(capacity), ceiling(capacity), parent(ancestor),
+ 		  depth(parent ? parent->depth + 1 : 1) {
+ 		if (parent) parent->hold();
+ 	}

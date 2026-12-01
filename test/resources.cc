@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <memory>
 #include <new>
+#include <limits>
 
 // Live heap blocks: the orphan checks count the account states the library frees.
 std::atomic<long> live_blocks{0};
@@ -304,8 +305,135 @@ void orphans() {
 		}
 	}
 }
+// The 2^63 - 1 ceiling keeps ORPHAN out of `used`: no account admits past it, whatever its limit.
+void ceiling() {
+	constexpr std::size_t top = std::size_t(1) << 63, highest = top - 1;
+	constexpr std::size_t unlimited = std::numeric_limits<std::size_t>::max();
+	const auto refused = [](auto admit) {
+		try { (void)admit(); } catch (const ResourcePressure &) { return true; }
+		return false;
+	};
+	ByteAccount account(unlimited);
+	check(account.limit() == unlimited);
+	auto charge = account.admit(highest);
+	check(account.used() == highest && account.peak() == highest);
+	check(refused([&] { return account.admit(1); }) && account.used() == highest);
+	charge.reset();
+	check(account.used() == 0);
+	check(refused([&] { return account.admit(top); }));
+	check(refused([&] { return account.admit(unlimited); }));
+	check(account.used() == 0 && account.peak() == highest);
+	auto parent = std::make_shared<ByteAccount>(unlimited);
+	auto exact = std::make_shared<ByteAccount>(parent, highest);
+	auto all = exact->admit(highest);
+	check(exact->used() == highest && parent->used() == highest);
+	check(refused([&] { return parent->admit(1); }));
+	all.reset();
+	check(exact->used() == 0 && parent->used() == 0);
+	ByteAccount at_top(top);
+	check(at_top.limit() == top);
+	check(refused([&] { return at_top.admit(top); }));
+	auto most = at_top.admit(highest);
+	check(at_top.used() == highest);
+	most.reset();
+	auto half = account.admit(highest / 2 + 1);
+	check(refused([&] { return account.admit(highest / 2 + 1); }));
+	auto rest = account.admit(highest / 2);
+	check(account.used() == highest);
+	half.reset();
+	rest.reset();
+	check(account.used() == 0);
+}
+// Each memory order on a free path, by an interleaving whose only happens-before edge is the one
+// that order provides; threads sequence through relaxed flags. TSan reports a weakened order.
+void wait_for(const std::atomic<bool> &flag) {
+	while (!flag.load(std::memory_order_relaxed)) std::this_thread::yield();
+}
+void orders() {
+	constexpr std::size_t limit = 1 << 20;
+	for (unsigned round = 0; round < 50; ++round) {
+		{ // The leaf refund's acquire: a non-last refund reads the chain, the last refund frees it.
+			auto root = std::make_shared<ByteAccount>(limit);
+			auto leaf = std::make_shared<ByteAccount>(root, limit);
+			auto first = leaf->admit(4), last = leaf->admit(4);
+			leaf.reset();
+			root.reset();
+			std::atomic<bool> done{false};
+			std::thread refunder([&, charge = std::move(first)]() mutable {
+				charge.reset();
+				done.store(true, std::memory_order_relaxed);
+			});
+			wait_for(done);
+			last.reset();
+			refunder.join();
+		}
+		{ // fetch_or's acquire: a refund to zero, then the last handle finds 0 and frees.
+			auto root = std::make_shared<ByteAccount>(limit);
+			auto leaf = std::make_shared<ByteAccount>(root, limit);
+			auto charge = leaf->admit(4);
+			root.reset();
+			std::atomic<bool> done{false};
+			std::thread refunder([&, charge = std::move(charge)]() mutable {
+				charge.reset();
+				done.store(true, std::memory_order_relaxed);
+			});
+			wait_for(done);
+			leaf.reset();
+			refunder.join();
+		}
+		{ // The handle decrement's acquire: a non-last handle reads the state, the last one frees.
+			auto root = std::make_shared<ByteAccount>(limit);
+			auto leaf = std::make_shared<ByteAccount>(root, limit);
+			root.reset();
+			std::unique_ptr<ByteAccount> share(new ByteAccount(leaf->share()));
+			std::atomic<bool> done{false};
+			std::size_t seen = 0;
+			std::thread holder([&, share = std::move(share)]() mutable {
+				seen = share->limit();
+				share.reset();
+				done.store(true, std::memory_order_relaxed);
+			});
+			wait_for(done);
+			leaf.reset();
+			holder.join();
+			check(seen == limit);
+		}
+		{ // fetch_or's release: the last handle reads the state and orphans it, the last refund frees.
+			auto leaf = std::make_unique<ByteAccount>(limit);
+			auto charge = leaf->admit(4);
+			std::atomic<bool> done{false};
+			std::size_t seen = 0;
+			std::thread owner([&, leaf = std::move(leaf)]() mutable {
+				seen = leaf->limit();
+				leaf.reset();
+				done.store(true, std::memory_order_relaxed);
+			});
+			wait_for(done);
+			charge.reset();
+			owner.join();
+			check(seen == limit);
+		}
+		{ // A child's hold keeps its parent while another thread drops the parent's other handle.
+			auto root = std::make_shared<ByteAccount>(limit);
+			std::unique_ptr<ByteAccount> share(new ByteAccount(root->share()));
+			std::atomic<bool> done{false};
+			std::thread dropper([&, share = std::move(share)]() mutable {
+				(void)share->limit();
+				share.reset();
+				done.store(true, std::memory_order_relaxed);
+			});
+			auto child = std::make_shared<ByteAccount>(root, 1 << 10);
+			root.reset();
+			wait_for(done);
+			auto charge = child->admit(8);
+			child.reset();
+			charge.reset();
+			dropper.join();
+		}
+	}
+}
 }
 int main() {
-	reservations(); hierarchy(); concurrency(); ownership(); orphans();
-	std::cout << "resource hierarchy, concurrent rollback and ownership checks passed\n";
+	reservations(); hierarchy(); concurrency(); ownership(); orphans(); ceiling(); orders();
+	std::cout << "resource hierarchy, concurrent rollback, ownership, ceiling and order checks passed\n";
 }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # The resources test (its orphan stress included) under a sanitizer, over this tree's headers with
-# optional mutant patches from bench/admission/mutants/ applied.
+# optional mutant patches from bench/admission/mutants/ applied. macOS TSan does not report a read
+# racing a delete, so the memory-order mutants run under Linux TSan (vm-tsan.sh).
 #   sanitize.sh address|thread OUT [MUTANT.patch...]
 set -euo pipefail
 tree=$(cd "$(dirname "$0")/../.." && pwd)
