@@ -25,21 +25,25 @@ account without sharing it). The variants drop the lifetime guarantee; they only
 `account_parts.cc` splits an account's construction. `bench/admission/counts.sh` counts how often
 Detent's workloads run each operation.
 
-Interim attribution, job 261130-140909-b7c200 (exclusive, allocators:f09112d): the host was
-thermally throttled (`pmset -g therm` CPU_Speed_Limit 60) and its A/A spread is 18-71%, so these
-numbers only rank causes; an exclusive rerun at full speed replaces them.
+Attribution, job 261130-185454-4b7f27 (exclusive, thermally gated, 21 rounds, allocators:f09112d,
+which is 51da477 plus probes). "A/A" is the largest per-round |again/main - 1| of the row.
 
-| Row | Detent copy | 51da477 | charge-ref saves | arena-ref saves |
-|---|---:|---:|---:|---:|
-| account construction | 1.14 ns | 58.98 ns | none | none |
-| root admission | 15.21 ns | 24.50 ns | 10.9 ns | none |
-| depth-eight admission | 79.69 ns | 91.41 ns | 11.9 ns | none |
-| single-page arena | 68.21 ns | 85.93 ns | 9.3 ns | 9.8 ns |
+| Row | Detent copy | 51da477 | Gap | charge-ref saves | arena-ref saves | A/A |
+|---|---:|---:|---:|---:|---:|---:|
+| account construction | 1.16 ns | 51.60 ns | +50.4 ns | none (-3.9) | none (-3.4) | 54% |
+| root admission | 14.67 ns | 23.72 ns | +9.1 ns | 9.3 ns | none (-1.3) | 21% |
+| depth-eight admission | 80.80 ns | 91.77 ns | +11.0 ns | 10.0 ns | none (-5.2) | 26% |
+| single-page arena | 69.44 ns | 88.70 ns | +19.3 ns | none (-0.1) | 21.3 ns | 34% |
 
-Account construction splits (`account_parts.cc`) into the state's heap block: `operator new` of 96
-bytes and its delete 38.9 ns, `new`/`delete` of the state 41.4 ns, `make_shared` 54.0 ns, the whole
-account 48.7 ns. The charge's state reference is the whole admission loss; the arena loses one
-charge reference and one account reference.
+Charge-by-reference recovers root admission (9.3 of 9.1 ns) and depth-eight admission (10.0 of 11.0
+ns); the arena's account handle costs 21.3 ns of the single-page arena's 19.3 ns gap. Neither
+variant moves account construction. The A/A spread is wide against these gaps, so the savings
+attribute causes; they are not precise to the nanosecond.
+
+Account construction splits (`account_parts.cc`): `make_shared` of the state 50.5 ns, `new` and
+`delete` of the state 42.5 ns, `operator new` of 96 bytes and its delete 38.3 ns, the whole account
+54.0 ns. The gap over Detent's copy is the state's heap allocation, shared by every ownership
+scheme that keeps the counters alive past the account.
 
 Counts per operation, jobs 261130-140913-d63ffa and 261130-184606-a18d16 (light, Detent at the
 adoption head 940dcffd):
